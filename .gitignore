@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+uv.lock
+
+# Internal planning document. The repo is public; keep the source plan out of it.
+*.pdf
+
+# Local secrets. Never commit real tokens.
+.env
+.env.*

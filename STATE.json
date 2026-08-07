@@ -1,0 +1,66 @@
+{
+  "project": "internal-paas",
+  "source_plan": "internal_application_deployment_platform_plan (1).pdf",
+  "decisions": {
+    "environment": "homelab Proxmox (stage F); building on local Docker until then",
+    "control_plane": "FastAPI from scratch, per plan",
+    "git_host": "GitHub (account toyinogun)",
+    "app_domain_local": "apps.localhost",
+    "app_domain_target": "apps.toyintest.org",
+    "github_owner": "toyinogun",
+    "builder_image": "paketobuildpacks/builder-jammy-base (pin before production)",
+    "scan_threshold": "trivy CRITICAL, --ignore-unfixed, secrets always block"
+  },
+  "stage": "C complete",
+  "stages": {
+    "A": "done - Traefik + local registry + runtime adapter deploys a digest-pinned image to a hostname",
+    "B": "done - FastAPI + Postgres, migrations, state machine, RBAC, audit, idempotency",
+    "C": "done - build worker: GitHub ref -> commit SHA -> Buildpack -> trivy gate -> registry digest",
+    "D": "next - deploy worker: run digest via runtime adapter, health verify, promote, rollback",
+    "E": "pending - MCP server",
+    "F": "pending - move to Proxmox VMs, real DNS/TLS, Authentik SSO"
+  },
+  "verified": {
+    "traefik_routes_by_label": true,
+    "unknown_host_404": true,
+    "no_published_host_port": true,
+    "no_docker_socket_in_container": true,
+    "mutable_tag_rejected": true,
+    "resource_ceilings_enforced": true,
+    "tests": "74 passed",
+    "state_machine_rejects_illegal_transitions": true,
+    "identity_only_from_verified_token": true,
+    "viewer_cannot_deploy": true,
+    "outsider_cannot_read_or_create": true,
+    "idempotency_key_dedupes_retries": true,
+    "concurrent_deployment_refused_409": true,
+    "denials_audited_and_survive_rollback": true,
+    "migrations_rerunnable": true,
+    "mutable_ref_resolved_to_commit_sha": true,
+    "buildpack_produces_image_without_dockerfile": true,
+    "digest_recorded_not_tag": true,
+    "build_failure_lands_FAILED_with_cause": true,
+    "no_digest_written_on_failure": true,
+    "worker_lease_reaped_when_worker_dies": true,
+    "token_never_in_argv_or_logs": true
+  },
+  "running_locally": [
+    "traefik-traefik-1 (:80, dashboard :8090)",
+    "traefik-registry-1 (:5001)",
+    "app-hello-rel_001",
+    "infra-platform-db-1 (:5434)"
+  ],
+  "commands": {
+    "test": "uv run --with pytest pytest -q",
+    "up": "docker compose -f infra/traefik/compose.yml up -d && docker compose -f infra/traefik/registry.yml up -d",
+    "smoke": "curl -H 'Host: hello.apps.localhost' http://127.0.0.1/",
+    "migrate": "uv run python -m api.db",
+    "api": "uv run uvicorn api.main:application --port 8100",
+    "builder": "PAAS_GITHUB_TOKEN=$(gh auth token) PAAS_GITHUB_OWNER=toyinogun uv run python -m workers.builder.main"
+  },
+  "notes": [
+    "Buildpacks catch dependency and detection failures, not runtime errors. Broken Python builds fine; only the stage D health probe catches it.",
+    "First build ~100s cold. Later builds reuse the base image.",
+    "Test repo toyinogun/budget-planner-33 is private and disposable."
+  ]
+}

@@ -1,0 +1,75 @@
+"""Deployment endpoints.
+
+Creating a deployment returns immediately with a job id. Stage C and D add the workers
+that pick the job up; nothing here waits on a build.
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Header
+
+from api import audit
+from api.auth import Forbidden
+from api.deps import Caller, ReqId, Tx
+from api.models import CreateDeployment, DeploymentEventOut, DeploymentOut
+from api.services import access
+from api.services import apps as apps_svc
+from api.services import deployments as svc
+
+router = APIRouter(tags=["deployments"])
+
+
+@router.post("/apps/{app_id}/deployments", response_model=DeploymentOut, status_code=202)
+def create_deployment(
+    app_id: str,
+    body: CreateDeployment,
+    caller: Caller,
+    conn: Tx,
+    req_id: ReqId,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
+    apps_svc.get(conn, app_id)  # 404 before 403 leaks nothing: viewer check follows
+    try:
+        access.require(conn, caller, app_id, "deployer")
+    except Forbidden as exc:
+        audit.record_denial(
+            actor=caller.subject, action="deployment.create", target=app_id,
+            result="DENIED", request_id=req_id, detail={"reason": str(exc)},
+        )
+        raise
+
+    user_id = apps_svc.ensure_user(conn, caller)
+    created = svc.create(
+        conn, user_id, app_id, body.git_ref, idempotency_key=idempotency_key
+    )
+    audit.record(
+        conn, actor=caller.subject, action="deployment.create", target=created.id,
+        result="ALLOWED", request_id=req_id,
+        detail={"app_id": app_id, "requested_ref": body.git_ref},
+    )
+    return created
+
+
+@router.get("/apps/{app_id}/deployments", response_model=list[DeploymentOut])
+def list_deployments(app_id: str, caller: Caller, conn: Tx, limit: int = 20):
+    apps_svc.get(conn, app_id)
+    access.require(conn, caller, app_id, "viewer")
+    rows = conn.execute(
+        "select * from deployments where app_id = %s order by created_at desc limit %s",
+        (app_id, min(limit, 100)),
+    ).fetchall()
+    return [svc.to_out(r) for r in rows]
+
+
+@router.get("/deployments/{deployment_id}", response_model=DeploymentOut)
+def get_deployment(deployment_id: str, caller: Caller, conn: Tx):
+    row = svc.get(conn, deployment_id)
+    access.require(conn, caller, str(row["app_id"]), "viewer")
+    return svc.to_out(row)
+
+
+@router.get("/deployments/{deployment_id}/events", response_model=list[DeploymentEventOut])
+def get_events(deployment_id: str, caller: Caller, conn: Tx):
+    row = svc.get(conn, deployment_id)
+    access.require(conn, caller, str(row["app_id"]), "viewer")
+    return svc.events(conn, deployment_id)
