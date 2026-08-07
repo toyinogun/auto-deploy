@@ -10,17 +10,17 @@
     "github_owner": "toyinogun",
     "builder_image": "paketobuildpacks/builder-jammy-base (pin before production)",
     "scan_threshold": "trivy CRITICAL, --ignore-unfixed, secrets always block",
-    "routing": "Traefik file provider, routes written by the deploy worker. Label discovery abandoned: Traefik's Docker event stream stops silently, so containers were never discovered until Traefik restarted.",
+    "routing": "Traefik HTTP provider polling /internal/traefik/config, derived from the releases table. Labels and route files were both tried and dropped: label discovery died with Traefik's Docker event stream, file watching did not deliver changes through a Docker bind mount.",
     "health_probe": "probe container (curlimages/curl) on the app network; Buildpack images have no curl/wget/python on PATH"
   },
-  "stage": "D complete",
+  "stage": "E complete",
   "stages": {
     "A": "done - Traefik + local registry + runtime adapter deploys a digest-pinned image to a hostname",
     "B": "done - FastAPI + Postgres, migrations, state machine, RBAC, audit, idempotency",
     "C": "done - build worker: GitHub ref -> commit SHA -> Buildpack -> trivy gate -> registry digest",
     "D": "done - deploy worker: verify off-network, write route, zero-downtime cutover, rollback",
-    "E": "next - MCP server so Claude Code can drive the platform",
-    "F": "pending - move to Proxmox VMs, real DNS/TLS, Authentik SSO"
+    "E": "done - MCP server: 8 intent tools over the Platform API, no shell/docker/db/file access",
+    "F": "next - move to Proxmox VMs, real DNS and TLS, SSO"
   },
   "verified": {
     "traefik_routes_by_label": true,
@@ -29,7 +29,7 @@
     "no_docker_socket_in_container": true,
     "mutable_tag_rejected": true,
     "resource_ceilings_enforced": true,
-    "tests": "91 passed",
+    "tests": "128 passed",
     "state_machine_rejects_illegal_transitions": true,
     "identity_only_from_verified_token": true,
     "viewer_cannot_deploy": true,
@@ -49,7 +49,16 @@
     "second_release_cutover_zero_dropped_requests": "400/400 200",
     "rollback_restores_prior_digest_without_rebuild": "300/300 200",
     "unhealthy_release_never_takes_traffic": "200/200 200, prior release kept serving",
-    "traefik_no_longer_needs_docker_socket": true
+    "traefik_no_longer_needs_docker_socket": true,
+    "mcp_exposes_only_intent_tools": true,
+    "mcp_has_no_shell_docker_or_file_tools": true,
+    "mcp_cannot_supply_a_user_identity": true,
+    "secrets_redacted_before_reaching_the_model": true,
+    "hallucinated_ids_return_404_not_500": true,
+    "decommissioned_address_returns_404": true,
+    "full_lifecycle_through_mcp": "create, repo, deploy, status, logs, rollback, delete",
+    "cutover_on_polled_routing": "500/500 200",
+    "rollback_on_polled_routing": "300/300 200"
   },
   "running_locally": [
     "traefik-traefik-1 (:80, dashboard :8090)",

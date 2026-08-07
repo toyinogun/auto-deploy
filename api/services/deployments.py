@@ -6,6 +6,8 @@ event in the same transaction. There is no other way to write the state column.
 
 from __future__ import annotations
 
+import uuid
+
 from psycopg import Connection
 
 from api.auth import Principal
@@ -97,6 +99,7 @@ def _append_event(conn: Connection, deployment_id: str, state: State, message: s
 
 
 def get(conn: Connection, deployment_id: str) -> dict:
+    deployment_id = valid_id(deployment_id)
     row = conn.execute("select * from deployments where id = %s", (deployment_id,)).fetchone()
     if row is None:
         raise LookupError("deployment not found")
@@ -104,6 +107,7 @@ def get(conn: Connection, deployment_id: str) -> dict:
 
 
 def events(conn: Connection, deployment_id: str) -> list[dict]:
+    deployment_id = valid_id(deployment_id)
     return conn.execute(
         "select seq, state, message, created_at from deployment_events"
         " where deployment_id = %s order by seq",
@@ -125,3 +129,12 @@ def to_out(row: dict) -> DeploymentOut:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+def valid_id(value: str) -> str:
+    """Identifiers come from a model, which can hallucinate them. Reject a malformed one
+    as not-found rather than letting the database raise and surface a 500."""
+    try:
+        uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        raise LookupError("not found") from None
+    return str(value)

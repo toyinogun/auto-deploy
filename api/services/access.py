@@ -12,6 +12,7 @@ import os
 from psycopg import Connection
 
 from api.auth import Forbidden, Principal
+from api.services.apps import valid_id as apps_valid_id
 
 ROLE_RANK = {"viewer": 0, "deployer": 1, "app-admin": 2}
 
@@ -21,6 +22,7 @@ def platform_admin_group() -> str | None:
 
 
 def roles_for(conn: Connection, principal: Principal, app_id: str) -> frozenset[str]:
+    app_id = apps_valid_id(app_id)
     if not principal.groups:
         return frozenset()
     rows = conn.execute(

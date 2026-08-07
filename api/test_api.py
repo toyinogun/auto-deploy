@@ -192,3 +192,11 @@ def test_denied_app_creation_is_audited(client, team):
             " and target = 'Steal App' order by id desc limit 1"
         ).fetchone()
     assert row is not None and row["actor"] == "nosy@corp"
+
+
+@pytest.mark.parametrize("bogus", ["not-a-uuid", "'; drop table apps; --", "123", "../../etc"])
+def test_a_hallucinated_id_is_not_found_rather_than_a_crash(client, bogus):
+    """Identifiers arrive from a language model, so malformed ones must fail cleanly."""
+    for path in (f"/v1/apps/{bogus}", f"/v1/deployments/{bogus}", f"/v1/apps/{bogus}/logs"):
+        response = client.get(path, headers=LEAD)
+        assert response.status_code == 404, (path, response.status_code)

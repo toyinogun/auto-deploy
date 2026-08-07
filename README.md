@@ -15,8 +15,8 @@ for the triggers that would justify changing that.
 | B | done | FastAPI + Postgres: apps, deployments, state machine, RBAC, audit |
 | C | done | Build worker: GitHub ref to commit, Buildpack, vulnerability scan, registry digest |
 | D | done | Deploy worker: verify off-network, write the route, cut over, roll back |
-| E | next | MCP server so Claude Code can drive it |
-| F | | Move to Proxmox VMs, real DNS and TLS, SSO |
+| E | done | MCP server so Claude Code can drive it |
+| F | next | Move to Proxmox VMs, real DNS and TLS, SSO |
 
 `STATE.json` holds the current status and the decisions taken.
 
@@ -45,6 +45,9 @@ uv run python -m workers.builder.main
 uv run python -m workers.deployer.main
 ```
 
+The MCP server is configured in `.mcp.json`. Set `PAAS_API_TOKEN` to your platform token
+and Claude Code can then create, deploy, inspect and roll back applications by name.
+
 ```sh
 uv run pytest -q
 ```
@@ -53,7 +56,7 @@ uv run pytest -q
 
 ```
 api/          control plane: routes, services, state machine, migrations
-workers/      build worker and the Postgres-backed job queue
+workers/      build and deploy workers, and the Postgres-backed job queue
 runtime/      runtime adapter; the only module that knows Docker exists
 infra/        Traefik, registry, platform database
 sample-apps/  reference app matching the v1 application contract
@@ -72,9 +75,13 @@ docs/adr/     architecture decisions
   own network where the edge router cannot reach it, is probed there, and only then joins
   the ingress network and gets a route. A release that never becomes healthy is removed and
   the previous one is never touched.
-- Routes are written to the edge router as files. Label discovery was tried and abandoned:
-  Traefik's Docker event stream stopped silently, so new containers went unrouted until
-  Traefik was restarted. Writing routes also means Traefik needs no Docker socket.
+- Routing is derived from the database and polled by the edge router, so it cannot drift
+  from recorded state. Two other approaches were tried and dropped: container labels, which
+  died silently with Traefik's Docker event stream, and route files, whose changes did not
+  reach Traefik through a Docker bind mount. Polling also means Traefik needs no Docker socket.
+- The MCP server holds no credentials beyond the caller's token and talks only to the
+  Platform API. It exposes intent, never infrastructure: there is no tool that runs a
+  command, reads a file, queries the database or fetches a URL.
 
 ## Note on credentials
 

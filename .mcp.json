@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "deployment-platform": {
+      "command": "uv",
+      "args": ["run", "--directory", ".", "python", "-m", "mcp_server"],
+      "env": {
+        "PAAS_API_URL": "http://127.0.0.1:8100",
+        "PAAS_API_TOKEN": "${PAAS_API_TOKEN}"
+      }
+    }
+  }
+}

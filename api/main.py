@@ -16,9 +16,11 @@ from api import db
 from api.auth import AuthError, Forbidden, verifier_from_env
 from api.routes import apps as apps_routes
 from api.routes import deployments as deployments_routes
+from api.routes import internal as internal_routes
 from api.services.deployments import DuplicateInFlight
 from api.state import InvalidTransition
 from runtime.adapters.docker_adapter import PolicyError
+from workers.builder.github import SourceError
 
 
 @contextlib.asynccontextmanager
@@ -69,6 +71,11 @@ def create_app() -> FastAPI:
     async def _transition(request: Request, exc: InvalidTransition):
         return problem(409, "invalid_transition", str(exc), request)
 
+    @app.exception_handler(SourceError)
+    async def _source(request: Request, exc: SourceError):
+        # Git-side problems are the user's or the platform's configuration, not a crash.
+        return problem(502, "source_unavailable", str(exc), request)
+
     @app.exception_handler(PolicyError)
     async def _policy(request: Request, exc: PolicyError):
         return problem(422, "policy_violation", str(exc), request)
@@ -79,6 +86,7 @@ def create_app() -> FastAPI:
             conn.execute("select 1")
         return {"status": "ok"}
 
+    app.include_router(internal_routes.router)
     app.include_router(apps_routes.router, prefix="/v1")
     app.include_router(deployments_routes.router, prefix="/v1")
     return app

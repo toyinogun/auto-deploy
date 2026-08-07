@@ -11,6 +11,7 @@ from api.models import AppOut, CreateApp
 from api.services import access
 from api.services import apps as svc
 from api.services import repository
+from runtime.adapters.docker_adapter import PolicyError
 
 router = APIRouter(tags=["apps"])
 
@@ -67,5 +68,42 @@ def provision_repository(app_id: str, caller: Caller, conn: Tx, req_id: ReqId):
     audit.record(
         conn, actor=caller.subject, action="repository.provision", target=app_id,
         result="ALLOWED", request_id=req_id, detail={"repo": repo},
+    )
+    return svc.to_out(svc.get(conn, app_id))
+
+
+@router.delete("/apps/{app_id}", response_model=AppOut)
+def decommission_app(app_id: str, caller: Caller, conn: Tx, req_id: ReqId, confirm: str = ""):
+    """Take an application out of service.
+
+    Destructive, so it needs app-admin and an explicit confirmation of the slug. The API
+    does not touch the runtime; the deploy worker notices the status change and retires
+    the container and its route.
+    """
+    row = svc.get(conn, app_id)
+    try:
+        access.require(conn, caller, app_id, "app-admin")
+    except Forbidden as exc:
+        audit.record_denial(
+            actor=caller.subject, action="app.decommission", target=app_id,
+            result="DENIED", request_id=req_id, detail={"reason": str(exc)},
+        )
+        raise
+
+    if confirm != row["slug"]:
+        audit.record_denial(
+            actor=caller.subject, action="app.decommission", target=app_id,
+            result="DENIED", request_id=req_id, detail={"reason": "confirmation mismatch"},
+        )
+        # A wrong confirmation is a mistake, not a permissions problem. Saying so plainly
+        # keeps the user from thinking they need access they already have.
+        raise PolicyError(
+            f"confirmation required: pass confirm={row['slug']!r} to decommission this app"
+        )
+
+    conn.execute("update apps set status = 'DECOMMISSIONED' where id = %s", (app_id,))
+    audit.record(
+        conn, actor=caller.subject, action="app.decommission", target=app_id,
+        result="ALLOWED", request_id=req_id, detail={"slug": row["slug"]},
     )
     return svc.to_out(svc.get(conn, app_id))

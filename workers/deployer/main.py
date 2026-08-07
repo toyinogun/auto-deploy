@@ -22,7 +22,6 @@ from api.services import deployments as svc
 from api.services import releases as releases_svc
 from api.state import State
 from runtime.adapters import docker_runtime as runtime
-from runtime.adapters import traefik_routes as routes
 from runtime.adapters.docker_adapter import AppSpec, PolicyError
 from workers import queue
 
@@ -104,23 +103,28 @@ def run_job(job: dict) -> None:
         return
 
     # Healthy. Join the load balancer, then drain the old release out of it.
-    previous_route = routes.current_container(app["slug"])
     try:
         runtime.put_into_service(candidate)
-        routes.write(app["slug"], app["hostname"], candidate, app["port"])
-    except (runtime.RuntimeError_, routes.RouteError) as exc:
+    except runtime.RuntimeError_ as exc:
         runtime.remove(candidate)
         fail(deployment_id, "ROUTE_FAILED", str(exc))
         return
 
     # Prove the route works before retiring anything. If the edge router has not noticed
     # the new backend, nudge it and check again.
-    if not runtime.wait_route(app["hostname"], app["health_path"], timeout_seconds=60):
-        # Put the route back the way it was, so a failed release cannot take the app down.
-        if previous_route:
-            routes.write(app["slug"], app["hostname"], previous_route, app["port"])
-        else:
-            routes.remove(app["slug"])
+    # The route only appears once the release is recorded, so record it, then prove the
+    # edge router serves it. A failure below rolls the release row back.
+    with db.pool().connection() as conn:
+        release = releases_svc.promote(conn, app, deployment_id, digest, commit_sha or "", candidate)
+
+    if not runtime.wait_route(app["hostname"], app["health_path"], timeout_seconds=90):
+        with db.pool().connection() as conn:
+            conn.execute("delete from releases where id = %s", (release["id"],))
+            if live:
+                conn.execute(
+                    "update releases set is_current = true, retired_at = null where id = %s",
+                    (live["id"],),
+                )
         runtime.remove(candidate)
         kept = f"; release {live['image_digest']} is still serving" if live else ""
         fail(deployment_id, "ROUTE_FAILED",
@@ -132,12 +136,43 @@ def run_job(job: dict) -> None:
 
     final = State.ROLLED_BACK if is_rollback else State.HEALTHY
     with db.pool().connection() as conn:
-        releases_svc.promote(conn, app, deployment_id, digest, commit_sha or "", candidate)
         svc.advance(conn, deployment_id, final, f"serving at http://{app['hostname']}")
     log.info("deployment %s %s at %s", deployment_id, final, app["hostname"])
 
 
+def reconcile_decommissioned() -> int:
+    """Retire anything still running for an app that has been decommissioned.
+
+    The API only records the decision. Runtime authority stays here, so a compromised API
+    still cannot stop containers directly.
+    """
+    with db.pool().connection() as conn:
+        rows = conn.execute(
+            "select a.slug, r.id, r.container_name from apps a"
+            " left join releases r on r.app_id = a.id and r.is_current"
+            " where a.status = 'DECOMMISSIONED'"
+        ).fetchall()
+
+    done = 0
+    for row in rows:
+        slug = row["slug"]
+        if row["id"] is None:
+            continue  # already retired; its route disappeared with the release row
+
+        if row["container_name"]:
+            runtime.retire(row["container_name"])
+        with db.pool().connection() as conn:
+            conn.execute(
+                "update releases set is_current = false, retired_at = now() where id = %s",
+                (row["id"],),
+            )
+        log.info("decommissioned %s", slug)
+        done += 1
+    return done
+
+
 def tick() -> bool:
+    reconcile_decommissioned()
     with db.pool().connection() as conn:
         job = queue.claim_deployable(conn, worker_id())
     if job is None:

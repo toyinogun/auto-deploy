@@ -1,18 +1,21 @@
 # Edge router.
 #
-# Routes come from files the deploy worker writes, not from container labels. Label
-# discovery depends on Traefik's Docker event stream, which was observed to stop silently
-# on this Docker version: containers were created and never discovered until Traefik was
-# restarted. A platform cannot depend on that.
+# Routes are polled from the Platform API, which derives them from the releases table. An
+# app is served when it is ACTIVE and has a current release with a running container, and
+# never otherwise, so routing cannot drift from recorded state.
 #
-# Writing routes explicitly is also the safer design. Traefik no longer needs the Docker
-# socket, so the only process on the host holding runtime credentials is the deploy worker.
+# Two earlier approaches were tried and dropped. Container labels depend on Traefik's
+# Docker event stream, which stopped silently and left new containers unrouted until
+# Traefik was restarted. Route files depend on a filesystem watcher, which through a Docker
+# bind mount did not deliver changes reliably, leaving decommissioned addresses answering
+# 502. Polling has neither failure mode, and Traefik needs no Docker socket.
 services:
   traefik:
     image: traefik:v3.6
     command:
-      - --providers.file.directory=/etc/traefik/dynamic
-      - --providers.file.watch=true
+      - --providers.http.endpoint=http://host.docker.internal:8100/internal/traefik/config
+      - --providers.http.pollInterval=5s
+      - --providers.http.headers.Authorization=Bearer ${PAAS_TRAEFIK_TOKEN:?set PAAS_TRAEFIK_TOKEN}
       - --entrypoints.web.address=:80
       - --api.dashboard=true
       - --api.insecure=true
@@ -20,8 +23,9 @@ services:
     ports:
       - "80:80"
       - "8090:8080"
-    volumes:
-      - ./dynamic:/etc/traefik/dynamic:ro
+    extra_hosts:
+      # On the Proxmox hosts this becomes the platform-01 address instead.
+      - "host.docker.internal:host-gateway"
     networks:
       - paas-ingress
     restart: unless-stopped

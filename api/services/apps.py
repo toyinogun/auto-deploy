@@ -6,6 +6,8 @@ hostname could shadow an existing internal service.
 
 from __future__ import annotations
 
+import uuid
+
 import re
 import unicodedata
 
@@ -97,6 +99,7 @@ def to_out(row: dict, current_release: str | None = None) -> AppOut:
 
 
 def get(conn: Connection, app_id: str) -> dict:
+    app_id = valid_id(app_id)
     row = conn.execute("select * from apps where id = %s", (app_id,)).fetchone()
     if row is None:
         raise LookupError("app not found")
@@ -104,7 +107,17 @@ def get(conn: Connection, app_id: str) -> dict:
 
 
 def current_release_digest(conn: Connection, app_id: str) -> str | None:
+    app_id = valid_id(app_id)
     row = conn.execute(
         "select image_digest from releases where app_id = %s and is_current", (app_id,)
     ).fetchone()
     return row["image_digest"] if row else None
+
+def valid_id(value: str) -> str:
+    """Identifiers come from a model, which can hallucinate them. Reject a malformed one
+    as not-found rather than letting the database raise and surface a 500."""
+    try:
+        uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        raise LookupError("not found") from None
+    return str(value)
