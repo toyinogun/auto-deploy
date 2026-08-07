@@ -22,19 +22,42 @@ def test_happy_path_produces_route_and_limits():
     assert "--detach" in args
     assert args[-1] == GOOD_IMAGE
     assert container_name("budget-planner", "rel_01J") in args
-    assert f"traefik.http.routers.budget-planner-rel_01J.rule=Host(`{hostname('budget-planner')}`)" in args
     assert "0.5" in args and "512m" in args
 
 
 def test_security_floor_is_always_applied():
     args = build_run_args(spec(), "rel_1")
-    for flag in ("--cap-drop", "--read-only", "--user", "--security-opt", "--health-cmd"):
+    for flag in ("--cap-drop", "--read-only", "--user", "--security-opt"):
         assert flag in args, flag
     assert "ALL" in args
     assert "no-new-privileges" in args
     # Nothing that would grant host access may ever appear.
     for forbidden in ("--privileged", "--net=host", "--network=host", "-v", "--volume", "--pid"):
         assert forbidden not in args, forbidden
+
+
+def test_releases_get_distinct_container_names():
+    assert container_name("budget-planner", "rel_1") != container_name("budget-planner", "rel_2")
+
+
+def test_routing_is_not_left_to_label_discovery():
+    """Routes are written to the edge router explicitly; labels must not carry them."""
+    args = build_run_args(spec(), "rel_1")
+    assert not any("traefik.http" in a for a in args)
+
+
+def test_candidate_starts_off_the_ingress_network():
+    """Traefik must not route to a container that has not passed its health probe yet."""
+    args = build_run_args(spec(), "rel_1")
+    assert "paas-app-budget-planner" in args
+    assert args[args.index("--network") + 1] == "paas-app-budget-planner"
+
+
+def test_probe_details_are_published_as_labels():
+    """The deploy worker probes from outside, so it needs the port and path on the container."""
+    args = build_run_args(spec(port=3000, health_path="/healthz"), "rel_1")
+    assert "paas.port=3000" in args
+    assert "paas.health_path=/healthz" in args
 
 
 def test_no_host_port_is_published():

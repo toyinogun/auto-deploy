@@ -61,3 +61,27 @@ def reap_stale(conn: Connection, lease_seconds: int = 1800) -> list[str]:
         )
         reaped.append(deployment_id)
     return reaped
+
+
+def claim_deployable(conn: Connection, worker_id: str) -> dict | None:
+    """Take the next job that is ready for the runtime.
+
+    Two kinds qualify: a build that finished pushing its image, and a rollback, which has
+    no build phase at all. Both enter the runtime at DEPLOYING.
+    """
+    row = conn.execute(
+        "select id from deployments where"
+        " (state = 'PUSHING' and image_digest is not null)"
+        " or (state = 'QUEUED' and kind = 'ROLLBACK')"
+        " order by created_at for update skip locked limit 1"
+    ).fetchone()
+    if row is None:
+        return None
+
+    deployment_id = str(row["id"])
+    conn.execute(
+        "update deployments set claimed_at = now(), worker_id = %s where id = %s",
+        (worker_id, deployment_id),
+    )
+    svc.advance(conn, deployment_id, State.DEPLOYING, f"claimed by {worker_id}")
+    return svc.get(conn, deployment_id)

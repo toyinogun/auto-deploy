@@ -14,8 +14,8 @@ for the triggers that would justify changing that.
 | A | done | Traefik routes app containers by label; runtime adapter applies the security floor |
 | B | done | FastAPI + Postgres: apps, deployments, state machine, RBAC, audit |
 | C | done | Build worker: GitHub ref to commit, Buildpack, vulnerability scan, registry digest |
-| D | next | Deploy worker: run the digest, verify health, promote, roll back |
-| E | | MCP server so Claude Code can drive it |
+| D | done | Deploy worker: verify off-network, write the route, cut over, roll back |
+| E | next | MCP server so Claude Code can drive it |
 | F | | Move to Proxmox VMs, real DNS and TLS, SSO |
 
 `STATE.json` holds the current status and the decisions taken.
@@ -40,6 +40,9 @@ uv run uvicorn api.main:application --port 8100
 # build worker (needs pack and trivy on PATH)
 export PAAS_GITHUB_TOKEN=$(gh auth token) PAAS_GITHUB_OWNER=<your-github-account>
 uv run python -m workers.builder.main
+
+# deploy worker (needs access to the Docker socket)
+uv run python -m workers.deployer.main
 ```
 
 ```sh
@@ -65,6 +68,13 @@ docs/adr/     architecture decisions
   regardless of what the caller asked for. Callers may request less, never more.
 - Images are deployed by digest, never by tag.
 - Denials are audited on a separate connection so they survive the request rollback.
+- A release is verified before it can receive traffic. The candidate starts on the app's
+  own network where the edge router cannot reach it, is probed there, and only then joins
+  the ingress network and gets a route. A release that never becomes healthy is removed and
+  the previous one is never touched.
+- Routes are written to the edge router as files. Label discovery was tried and abandoned:
+  Traefik's Docker event stream stopped silently, so new containers went unrouted until
+  Traefik was restarted. Writing routes also means Traefik needs no Docker socket.
 
 ## Note on credentials
 

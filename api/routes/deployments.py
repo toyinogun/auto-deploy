@@ -15,6 +15,8 @@ from api.models import CreateDeployment, DeploymentEventOut, DeploymentOut
 from api.services import access
 from api.services import apps as apps_svc
 from api.services import deployments as svc
+from api.services import releases as releases_svc
+from runtime.adapters import docker_runtime as runtime
 
 router = APIRouter(tags=["deployments"])
 
@@ -73,3 +75,53 @@ def get_events(deployment_id: str, caller: Caller, conn: Tx):
     row = svc.get(conn, deployment_id)
     access.require(conn, caller, str(row["app_id"]), "viewer")
     return svc.events(conn, deployment_id)
+
+
+@router.post("/apps/{app_id}/rollback", response_model=DeploymentOut, status_code=202)
+def rollback(app_id: str, caller: Caller, conn: Tx, req_id: ReqId):
+    """Re-promote the previous healthy release. Nothing is rebuilt."""
+    apps_svc.get(conn, app_id)
+    try:
+        access.require(conn, caller, app_id, "deployer")
+    except Forbidden as exc:
+        audit.record_denial(
+            actor=caller.subject, action="deployment.rollback", target=app_id,
+            result="DENIED", request_id=req_id, detail={"reason": str(exc)},
+        )
+        raise
+
+    target = releases_svc.previous(conn, app_id)
+    if target is None:
+        raise LookupError("this application has no previous healthy release to roll back to")
+
+    user_id = apps_svc.ensure_user(conn, caller)
+    created = svc.create(
+        conn, user_id, app_id, target["commit_sha"] or "rollback", kind="ROLLBACK"
+    )
+    # A rollback re-promotes an exact digest; it never resolves a ref or builds.
+    conn.execute(
+        "update deployments set image_digest = %s, commit_sha = %s, rollback_to_release = %s"
+        " where id = %s",
+        (target["image_digest"], target["commit_sha"], target["id"], created.id),
+    )
+    audit.record(
+        conn, actor=caller.subject, action="deployment.rollback", target=created.id,
+        result="ALLOWED", request_id=req_id,
+        detail={"app_id": app_id, "to_digest": target["image_digest"]},
+    )
+    return svc.to_out(svc.get(conn, created.id))
+
+
+@router.get("/apps/{app_id}/logs")
+def app_logs(app_id: str, caller: Caller, conn: Tx, lines: int = 200):
+    """Bounded logs from the running release. Infrastructure logs are not exposed."""
+    apps_svc.get(conn, app_id)
+    access.require(conn, caller, app_id, "viewer")
+    live = releases_svc.current(conn, app_id)
+    if live is None or not live["container_name"]:
+        raise LookupError("this application has no running release")
+    return {
+        "release": str(live["id"]),
+        "image_digest": live["image_digest"],
+        "logs": runtime.logs(live["container_name"], lines=min(lines, 1000)),
+    }

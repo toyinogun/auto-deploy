@@ -12,6 +12,9 @@ import re
 from dataclasses import dataclass, field
 
 INGRESS_NETWORK = "paas-ingress"
+# Per-app network. A candidate starts here alone, so Traefik cannot see it while it boots.
+# Joining the ingress network later is the switch that puts a release into service.
+APP_NETWORK_PREFIX = "paas-app-"
 APP_DOMAIN = "apps.localhost"  # stage F: apps.toyintest.org
 
 # Server-side ceilings. A caller may ask for less; asking for more is rejected.
@@ -65,16 +68,23 @@ def container_name(slug: str, release_id: str) -> str:
     return f"app-{slug}-{release_id}"
 
 
+def app_network(slug: str) -> str:
+    return f"{APP_NETWORK_PREFIX}{slug}"
+
+
 def build_run_args(spec: AppSpec, release_id: str) -> list[str]:
     """Full argv for `docker`. Security flags are appended last so no caller input can undo them."""
     validate(spec)
     host = hostname(spec.slug)
-    router = f"{spec.slug}-{release_id}"
+    # Router and service names are stable per app, never per release. Two containers with
+    # identical labels become two backends of one service, so a new release can join the
+    # load balancer beside the old one instead of fighting it for the hostname.
+    router = spec.slug
 
     args = [
         "docker", "run", "--detach",
         "--name", container_name(spec.slug, release_id),
-        "--network", INGRESS_NETWORK,
+        "--network", app_network(spec.slug),
         "--restart", "unless-stopped",
         # Resource ceilings
         "--cpus", str(spec.cpu),
@@ -89,25 +99,21 @@ def build_run_args(spec: AppSpec, release_id: str) -> list[str]:
         args += ["--env", f"{key}={value}"]
 
     args += [
-        # Traefik discovers the route from these labels. No published host port.
-        "--label", "traefik.enable=true",
-        "--label", f"traefik.docker.network={INGRESS_NETWORK}",
-        "--label", f"traefik.http.routers.{router}.rule=Host(`{host}`)",
-        "--label", f"traefik.http.routers.{router}.entrypoints=web",
-        "--label", f"traefik.http.services.{router}.loadbalancer.server.port={spec.port}",
+        # Inventory labels. Routing is written to the edge router by the deploy worker,
+        # not discovered from these; see runtime/adapters/traefik_routes.py.
         "--label", f"paas.app={spec.slug}",
         "--label", f"paas.release={release_id}",
+        # The deploy worker reads these to probe the container from outside. Buildpack
+        # images carry no shell tooling, so an in-container health command cannot be
+        # written in a language-agnostic way; the probe runs in its own container instead.
+        "--label", f"paas.port={spec.port}",
+        "--label", f"paas.health_path={spec.health_path}",
         # Security floor. Not configurable by anyone.
         "--user", "10001:10001",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
         "--read-only",
         "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
-        "--health-cmd",
-        f"python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:{spec.port}{spec.health_path}').status==200 else 1)\"",
-        "--health-interval", "5s",
-        "--health-retries", "3",
-        "--health-start-period", "10s",
         spec.image,
     ]
     return args

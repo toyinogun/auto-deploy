@@ -1,21 +1,27 @@
-# Edge router. Discovers app containers by label, routes *.apps.localhost to them.
-# ponytail: no TLS locally, no dashboard auth. Stage F adds both on runtime-01.
+# Edge router.
+#
+# Routes come from files the deploy worker writes, not from container labels. Label
+# discovery depends on Traefik's Docker event stream, which was observed to stop silently
+# on this Docker version: containers were created and never discovered until Traefik was
+# restarted. A platform cannot depend on that.
+#
+# Writing routes explicitly is also the safer design. Traefik no longer needs the Docker
+# socket, so the only process on the host holding runtime credentials is the deploy worker.
 services:
   traefik:
     image: traefik:v3.6
     command:
-      - --providers.docker=true
-      - --providers.docker.exposedbydefault=false
-      - --providers.docker.network=paas-ingress
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
       - --entrypoints.web.address=:80
       - --api.dashboard=true
       - --api.insecure=true
+      - --log.level=INFO
     ports:
       - "80:80"
       - "8090:8080"
     volumes:
-      # Read-only socket. The platform's deploy worker gets its own; Traefik only reads.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./dynamic:/etc/traefik/dynamic:ro
     networks:
       - paas-ingress
     restart: unless-stopped

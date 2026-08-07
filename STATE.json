@@ -9,15 +9,17 @@
     "app_domain_target": "apps.toyintest.org",
     "github_owner": "toyinogun",
     "builder_image": "paketobuildpacks/builder-jammy-base (pin before production)",
-    "scan_threshold": "trivy CRITICAL, --ignore-unfixed, secrets always block"
+    "scan_threshold": "trivy CRITICAL, --ignore-unfixed, secrets always block",
+    "routing": "Traefik file provider, routes written by the deploy worker. Label discovery abandoned: Traefik's Docker event stream stops silently, so containers were never discovered until Traefik restarted.",
+    "health_probe": "probe container (curlimages/curl) on the app network; Buildpack images have no curl/wget/python on PATH"
   },
-  "stage": "C complete",
+  "stage": "D complete",
   "stages": {
     "A": "done - Traefik + local registry + runtime adapter deploys a digest-pinned image to a hostname",
     "B": "done - FastAPI + Postgres, migrations, state machine, RBAC, audit, idempotency",
     "C": "done - build worker: GitHub ref -> commit SHA -> Buildpack -> trivy gate -> registry digest",
-    "D": "next - deploy worker: run digest via runtime adapter, health verify, promote, rollback",
-    "E": "pending - MCP server",
+    "D": "done - deploy worker: verify off-network, write route, zero-downtime cutover, rollback",
+    "E": "next - MCP server so Claude Code can drive the platform",
     "F": "pending - move to Proxmox VMs, real DNS/TLS, Authentik SSO"
   },
   "verified": {
@@ -27,7 +29,7 @@
     "no_docker_socket_in_container": true,
     "mutable_tag_rejected": true,
     "resource_ceilings_enforced": true,
-    "tests": "74 passed",
+    "tests": "91 passed",
     "state_machine_rejects_illegal_transitions": true,
     "identity_only_from_verified_token": true,
     "viewer_cannot_deploy": true,
@@ -42,7 +44,12 @@
     "build_failure_lands_FAILED_with_cause": true,
     "no_digest_written_on_failure": true,
     "worker_lease_reaped_when_worker_dies": true,
-    "token_never_in_argv_or_logs": true
+    "token_never_in_argv_or_logs": true,
+    "first_release_routes_without_restarting_traefik": true,
+    "second_release_cutover_zero_dropped_requests": "400/400 200",
+    "rollback_restores_prior_digest_without_rebuild": "300/300 200",
+    "unhealthy_release_never_takes_traffic": "200/200 200, prior release kept serving",
+    "traefik_no_longer_needs_docker_socket": true
   },
   "running_locally": [
     "traefik-traefik-1 (:80, dashboard :8090)",
@@ -56,11 +63,13 @@
     "smoke": "curl -H 'Host: hello.apps.localhost' http://127.0.0.1/",
     "migrate": "uv run python -m api.db",
     "api": "uv run uvicorn api.main:application --port 8100",
-    "builder": "PAAS_GITHUB_TOKEN=$(gh auth token) PAAS_GITHUB_OWNER=toyinogun uv run python -m workers.builder.main"
+    "builder": "PAAS_GITHUB_TOKEN=$(gh auth token) PAAS_GITHUB_OWNER=toyinogun uv run python -m workers.builder.main",
+    "deployer": "uv run python -m workers.deployer.main"
   },
   "notes": [
     "Buildpacks catch dependency and detection failures, not runtime errors. Broken Python builds fine; only the stage D health probe catches it.",
     "First build ~100s cold. Later builds reuse the base image.",
-    "Test repo toyinogun/budget-planner-33 is private and disposable."
+    "Test repo toyinogun/budget-planner-33 is private and disposable.",
+    "Buildpack builder is linux/amd64; on this arm64 Mac builds run emulated and are slow. Native on the x86 Proxmox VMs."
   ]
 }
